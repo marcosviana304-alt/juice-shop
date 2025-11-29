@@ -13,6 +13,36 @@ import { UserModel } from '../models/user'
 import * as utils from '../lib/utils'
 import logger from '../lib/logger'
 
+
+// Allowed image host domains for inbound fetch
+const ALLOWED_IMAGE_HOSTS = [
+  'imgur.com',           // example host
+  'i.imgur.com',         // example subdomain
+  'cdn.example.com'      // add any other safe hosts here
+]
+
+// SSRF protection helper
+function isSafeImageHost(userUrl: string): boolean {
+  try {
+    const u = new URL(userUrl)
+    // Only allow http/https
+    if (!['http:', 'https:'].includes(u.protocol)) return false
+    // Hostname strict match (can expand to allow subdomains if needed)
+    if (!ALLOWED_IMAGE_HOSTS.includes(u.hostname)) return false
+    // Prevent localhost/private address (can optionally enhance for IPs)
+    if (
+      ['localhost', '127.0.0.1'].includes(u.hostname) ||
+      u.hostname.startsWith('0.') ||
+      u.hostname.startsWith('10.') ||
+      u.hostname.startsWith('192.168.') ||
+      u.hostname.startsWith('172.')
+    ) return false
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function profileImageUrlUpload () {
   return async (req: Request, res: Response, next: NextFunction) => {
     if (req.body.imageUrl !== undefined) {
@@ -21,6 +51,12 @@ export function profileImageUrlUpload () {
       const loggedInUser = security.authenticatedUsers.get(req.cookies.token)
       if (loggedInUser) {
         try {
+          if (!isSafeImageHost(url)) {
+            // Invalid host: SSRF protection triggers
+            logger.warn(`Blocked SSRF attempt or disallowed host: ${url}`)
+            res.status(400).send('Invalid image host.')
+            return
+          }
           const response = await fetch(url)
           if (!response.ok || !response.body) {
             throw new Error('url returned a non-OK status code or an empty body')
